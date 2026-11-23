@@ -31,8 +31,6 @@
     "@capacitor/ios": "^8.6.0",
     "@capacitor/local-notifications": "^8.0.2",
     "@capacitor/preferences": "^8.0.1",
-    "@capgo/capacitor-social-login": "^8.7.6",
-    "@react-oauth/google": "^0.13.4",
     "@vitejs/plugin-react": "^5.1.4",
     "decimal.js": "^10.6.0",
     "framer-motion": "^12.38.0",

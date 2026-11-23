@@ -2,10 +2,8 @@ import CalendarEventReminders from './components/CalendarEventReminders';
 import DailyAyahReminders from './components/DailyAyahReminders';
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { GoogleOAuthProvider } from '@react-oauth/google'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App.jsx'
-import { Capacitor } from '@capacitor/core';
 import { appStorage, initializeStorage, flushStorage, hasStorageWriteError } from './services/appStorage';
 import { accountDataDeletion } from './services/accountDataService';
 import { prepareStartup } from './services/startup.mjs';
@@ -15,14 +13,6 @@ import { LanguageProvider } from './LanguageContext';
 import { PrayerProvider } from './PrayerContext';
 import { PrayerStreakProvider } from './PrayerStreakContext';
 import ScrollToTop from './components/ScrollToTop';
-
-// Loaded from .env file (VITE_GOOGLE_CLIENT_ID) — never hardcode this
-const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-
-function OptionalGoogleOAuthProvider({ children }) {
-    if (Capacitor.isNativePlatform() || !GOOGLE_CLIENT_ID || import.meta.env.MODE === 'device-test') return children;
-    return <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>{children}</GoogleOAuthProvider>;
-}
 
 function StorageFailureNotice() {
     const [failed, setFailed] = React.useState(hasStorageWriteError);
@@ -46,7 +36,7 @@ async function startApp() {
             <StorageFailureNotice />
             {appStorage.migrationConflicts?.length > 0 && <div role="alert">Some older device records differ from protected records. Both copies have been preserved. Please contact support before removing app data.</div>}
             <ScrollToTop />
-            <ErrorBoundary><OptionalGoogleOAuthProvider>
+            <ErrorBoundary>
                 <LanguageProvider>
                     <PrayerProvider>
                         <DailyAyahReminders /><CalendarEventReminders />
@@ -55,7 +45,7 @@ async function startApp() {
                         </PrayerStreakProvider>
                     </PrayerProvider>
                 </LanguageProvider>
-            </OptionalGoogleOAuthProvider></ErrorBoundary>
+            </ErrorBoundary>
         </BrowserRouter>
     </React.StrictMode>,
 )

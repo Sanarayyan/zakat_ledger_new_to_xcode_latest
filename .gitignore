@@ -41,7 +41,6 @@ Thumbs.db
 .vite/
 
 # Python Virtual Environments
-backend/venv/
 
 # Build Artifacts
 *.apk

@@ -1,6 +1,5 @@
 import { Capacitor } from '@capacitor/core';
 import { accountDataDeletion } from '../../services/accountDataService';
-import { restoreSession } from '../../services/authService';
 import { appStorage } from '../../services/appStorage';
 import * as Icons from '../../components/IconLibrary';
 import React, { useState, useEffect } from 'react';
@@ -31,17 +30,11 @@ export default function SettingsPage() {
         setPrivacyError('');
         try {
             const pending = await accountDataDeletion.pending();
-            const session = restoreSession();
-            if (!pending) {
-                const message = session
-                    ? 'Delete all app data on this phone, and your saved calculation history? Your Google account is not deleted. This cannot be undone.'
-                    : t('delete_app_data_confirm');
-                if (!window.confirm(message)) return;
-            }
+            if (!pending && !window.confirm(t('delete_app_data_confirm'))) return;
             setDeletingData(true);
             await stopAdhan();
-            if (pending) await accountDataDeletion.resume(session?.accessToken, session?.email);
-            else await accountDataDeletion.start(session?.accessToken, session?.email);
+            if (pending) await accountDataDeletion.resume();
+            else await accountDataDeletion.start();
             window.location.reload();
         } catch (error) {
             setPrivacyError(error.message || 'Deletion could not be completed. Please retry.');
