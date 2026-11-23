@@ -7,9 +7,6 @@ import { applyTheme, storedTheme } from './services/startup.mjs';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Routes, Route, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom';
-import { createRequestScope } from './services/requestScope.mjs';
-import GoogleSignInButton from './components/GoogleSignInButton';
-import { saveSession, restoreSession, clearSession, signOutGoogle } from './services/authService';
 import { calculateZakat, calculationCash, validateCalculation, roundMoney } from './services/zakatCalculator.mjs';
 import { fetchGoldPrice, validateGoldPrice } from './services/goldPriceService.mjs';
 import './App.css';
@@ -35,12 +32,12 @@ import AppOnboarding from './components/onboarding/AppOnboarding';
 import VersionHubUpdatePopup from './components/VersionHubUpdatePopup';
 import RatingManager from './components/rating/RatingManager';
 import SettingsPage from './features/more/SettingsPage';
-import { API_BASE_URL } from './config/api';
-import { buildCalculationPayload, calculationYearType, createLedgerService } from './services/ledgerService.mjs';
+import { buildCalculationPayload, calculationYearType, historyEntry } from './services/ledgerService.mjs';
 
-const ledgerService = createLedgerService(API_BASE_URL);
-const LOCAL_DEVICE_TEST = import.meta.env.MODE === 'device-test';
-const localTestUser = { email: 'device-test@local.invalid', name: 'Device Tester', localOnly: true };
+// All Zakat data stays on this phone; there is no account or server.
+const PHONE_USER = { email: 'this-device' };
+const ZAKAT_HISTORY_KEY = `zakat_history_${PHONE_USER.email}`;
+const ZAKAT_INTRO_SEEN_KEY = 'zakat_intro_seen';
 
 // --- AUDIO SYSTEM HELPERS ---
 const getAudioUrl = (reciter, ayahNumber) => {
@@ -205,9 +202,7 @@ function UserDashboard() {
     const navigate = useNavigate();
     const [loadedEmail, setLoadedEmail] = useState(null);
     const dataLoaded = useRef(false);  // guard: don't save before first load
-    const [user, setUser] = useState(LOCAL_DEVICE_TEST ? localTestUser : null);
-    const accountRequests = useMemo(() => createRequestScope(), []);
-    useEffect(() => { accountRequests.invalidate(); }, [user?.email]);
+    const user = PHONE_USER;
     const [records, setRecords] = useState([]);
     const [columns, setColumns] = useState(DEFAULT_COLUMNS);
     const [viewedYear, setViewedYear] = useState(new Date().getFullYear());
@@ -216,11 +211,10 @@ function UserDashboard() {
     const [showSettings, setShowSettings] = useState(false);
     const [showAddModal, setShowAddModal] = useState(false);
     const [showCalcInfo, setShowCalcInfo] = useState(false);
-    const [currentView, setCurrentView] = useState('home'); // 'home', 'dashboard', 'calculator', 'create-group', 'add-record', 'onboarding', 'history'
-    const [calcHistory, setCalcHistory] = useState([]);
+    // Show the Zakat introduction the first time this section is opened.
+    const [currentView, setCurrentView] = useState(() => appStorage.getItem(ZAKAT_INTRO_SEEN_KEY) ? 'home' : 'onboarding'); // 'home', 'dashboard', 'calculator', 'create-group', 'add-record', 'onboarding', 'history'
+    const [calcHistory, setCalcHistory] = useState(() => readStoredJSON(appStorage, ZAKAT_HISTORY_KEY, []));
     const [saveStatus, setSaveStatus] = useState('');
-    const [historyError, setHistoryError] = useState('');
-    const [isLoadingHistory, setIsLoadingHistory] = useState(false);
     const [selectedGroupId, setSelectedGroupId] = useState(null);
     const [groups, setGroups] = useState([]);
     const [newGroupData, setNewGroupData] = useState({ name: '', relation: '' });
@@ -248,7 +242,6 @@ function UserDashboard() {
         stocksNonHalalPct: '',
         hasHawl: true
     });
-    const [authError, setAuthError] = useState('');
     const [isFetchingRate, setIsFetchingRate] = useState(false);
     const [rateError, setRateError] = useState('');
     const [imgError, setImgError] = useState(false);
@@ -294,31 +287,6 @@ function UserDashboard() {
     }, [isLightMode]);
 
     useEffect(() => {
-        if (LOCAL_DEVICE_TEST) return;
-        setUser(restoreSession());
-    }, []);
-
-    useEffect(() => {
-        if (!user) {
-            setRecords([]);
-            setColumns(DEFAULT_COLUMNS);
-            setCalcData({
-                yearType: '',
-                goldEntries: [{ id: 'gold_initial', caliber: '', weight: '' }],
-                goldRate: 0,
-                currency: 'INR',
-                cash: 0,
-                cattle: 0,
-                cattleType: 'camels',
-                cattleTradeProfit: 0,
-                cattleMilkProfit: 0,
-                cattleWorkerProfit: 0,
-                hasHawl: true
-            });
-            setGroups([]);
-            setSelectedGroupId(null);
-            return;
-        }
         const email = user.email;
         const savedRecords = appStorage.getItem(`zakat_records_${email}`);
         const savedCols = appStorage.getItem(`zakat_columns_${email}`);
@@ -387,7 +355,6 @@ function UserDashboard() {
 
     // Save data whenever it changes — but ONLY after initial load to avoid overwriting good data
     useEffect(() => {
-        if (!user) return;
         if (!dataLoaded.current || loadedEmail !== user.email) return;  // still in initial load phase, skip
         const email = user.email;
         appStorage.setItem(`zakat_records_${email}`, JSON.stringify(records));
@@ -443,64 +410,6 @@ function UserDashboard() {
         const group = groups.find(g => g.id === selectedGroupId);
         return group ? group.name : null;
     }, [selectedGroupId, groups]);
-
-    // 🔐 Phase 3 — Google Login with Backend Verification
-    // Instead of just decoding the token locally (which can be faked),
-    // we send the raw token to Django. Django then asks Google to verify it.
-    // If Google says it's real, Django returns the verified email/name.
-    const handleGoogleSuccess = async (credentialResponse) => {
-        try {
-            const verifiedData = await ledgerService.login(credentialResponse.credential, credentialResponse.challengeId);
-            if (!verifiedData.accessToken) throw new Error('Login did not return an access token');
-
-            // Now we use the data VERIFIED by the server
-            const userData = {
-                email: verifiedData.email,
-                name: verifiedData.name,
-                picture: verifiedData.picture,
-                accessToken: verifiedData.accessToken,
-                expiresAt: verifiedData.expiresAt,
-            };
-
-            await saveSession(userData);
-            setUser(userData);
-            setAuthError('');
-            
-            
-            // Always show the introduction page on every login
-            setCurrentView('onboarding');
-        } catch (err) {
-            console.error('❌ Authentication failed:', err.message);
-            setAuthError(`Authentication failed: ${err.message}`);
-        }
-    };
-
-    const handleLogout = async () => {
-        const token = user?.accessToken;
-        accountRequests.invalidate();
-        setLoadedEmail(null);
-        dataLoaded.current = false;
-        setUser(null);
-        setCalcHistory([]);
-        setIsLoadingHistory(false);
-        setServerResult(null);
-        setShowCalcResultModal(false);
-        pendingCalculation.current = null;
-        setSaveStatus('');
-        setHistoryError('');
-        try { await clearSession(); }
-        catch { setAuthError('Secure sign-out could not be saved. Keep the app open and retry saving.'); }
-        signOutGoogle().catch(() => {});
-        try { if (token) await ledgerService.logout(token); }
-        catch { setAuthError('Signed out on this device. The server was unreachable; the old session expires automatically.'); }
-    };
-
-    const handleLedgerError = (error) => {
-        if (error.status === 401) {
-            void handleLogout();
-            setAuthError(t('session_expired'));
-        }
-    };
 
     const openModal = (record = null, explicitGroupId = undefined) => {
         if (record) {
@@ -666,65 +575,33 @@ function UserDashboard() {
         catch { return { zakatRateDisplay: calculationYearType(calcData, selectedCategory) === 'calendar' ? '2.577' : '2.5' }; }
     }, [calcData, moneyCalcType, selectedCategory, showCalcResultModal, serverResult]);
 
-    const callDjangoAPI = async () => {
+    const storeHistory = (next) => {
+        appStorage.setItem(ZAKAT_HISTORY_KEY, JSON.stringify(next));
+        setCalcHistory(next);
+    };
+
+    // Calculates on the phone and saves the result to this phone's history.
+    const saveCalculation = () => {
         if (submitting.current || !pendingCalculation.current) return;
         submitting.current = true;
-        setSaveStatus('saving');
         setCalculationError('');
         try {
-            if (LOCAL_DEVICE_TEST) {
-                validateCalculation(pendingCalculation.current);
-                setServerResult(calculateZakat(pendingCalculation.current));
-                setSaveStatus('local');
-            } else {
-                const response = await accountRequests.run(() => ledgerService.save(user?.accessToken, pendingCalculation.current));
-                if (!response) return;
-                setServerResult(response.value.calculation);
-                setSaveStatus('saved');
-            }
+            const result = calculateZakat(pendingCalculation.current);
+            const entry = historyEntry(pendingCalculation.current.requestId, result);
+            storeHistory([entry, ...calcHistory.filter(item => item.id !== entry.id)]);
+            setServerResult(result);
+            setSaveStatus('saved');
             setShowCalcResultModal(true);
             setTimeout(() => window.checkAppRating?.('zakat'), 1500);
         } catch (error) {
             setSaveStatus('error');
             setCalculationError(error.message);
-            handleLedgerError(error);
         } finally { submitting.current = false; }
     };
 
-    const fetchHistory = async () => {
-        if (LOCAL_DEVICE_TEST) {
-            setHistoryError(t('device_test_cloud_unavailable'));
-            return;
-        }
-        if (!user?.accessToken) return;
-        setIsLoadingHistory(true);
-        setHistoryError('');
-        try {
-            const response = await accountRequests.run(() => ledgerService.history(user.accessToken));
-            if (!response) return;
-            setCalcHistory(response.value.results || []);
-        } catch (error) {
-            setHistoryError(t('history_load_failed'));
-            handleLedgerError(error);
-        } finally {
-            setIsLoadingHistory(false);
-        }
-    };
-
-    useEffect(() => {
-        if (currentView === 'history') fetchHistory();
-    }, [currentView, user?.accessToken]);
-
-    const deleteHistoryItem = async (id) => {
+    const deleteHistoryItem = (id) => {
         if (!window.confirm(t('confirm_delete_calculation'))) return;
-        try {
-            const response = await accountRequests.run(() => ledgerService.delete(user?.accessToken, id));
-            if (!response) return;
-            setCalcHistory(prev => prev.filter(item => item.id !== id));
-        } catch (error) {
-            showNotify(t('history_delete_failed'), 'error');
-            handleLedgerError(error);
-        }
+        storeHistory(calcHistory.filter(item => item.id !== id));
     };
 
     const handleCalculateSubmit = async () => {
@@ -735,7 +612,7 @@ function UserDashboard() {
             pendingCalculation.current = { ...payload, requestId: crypto.randomUUID() };
             setServerResult(null);
             setShowCalcResultModal(false);
-            await callDjangoAPI();
+            saveCalculation();
         } catch (error) {
             setCalculationError(error.message);
             setSaveStatus('error');
@@ -830,33 +707,9 @@ function UserDashboard() {
         return () => window.removeEventListener('set-view', handleSetView);
     }, []);
 
-    if (!user) {
-        return (
-            <div className="auth-container fade-in">
-                <div className="auth-card">
-                    <div className="logo-section">
-                        <img src="/muslim-plus-logo.png" alt="Muslim Plus Logo" className="auth-logo-img" />
-                        <p>{t('your_personal_charity_records')}</p>
-                    </div>
-                    <div className="auth-content">
-                        {authError && <div className="auth-error-msg">{authError}</div>}
-                        <div className="google-auth-wrapper">
-                            {LOCAL_DEVICE_TEST ? (
-                                <button className="btn-primary" onClick={() => setUser(localTestUser)}>{t('continue_device_test')}</button>
-                            ) : import.meta.env.VITE_GOOGLE_CLIENT_ID ? (
-                                <GoogleSignInButton service={ledgerService} onSuccess={handleGoogleSuccess} onError={setAuthError} />
-                            ) : <p>{t('login_not_configured')}</p>}
-                        </div>
-                    </div>
-                    <p className="auth-footer">{t('secure_tracking_message')}</p>
-                </div>
-            </div>
-        );
-    }
-
     if (currentView === 'onboarding') {
         const handleCompleteOnboarding = (target) => {
-            // Do NOT write to appStorage — intro should show on every login
+            appStorage.setItem(ZAKAT_INTRO_SEEN_KEY, 'true');
             setCurrentView(target);
         };
 
@@ -1754,14 +1607,7 @@ function UserDashboard() {
                         </div>
 
                         <div className="history-container">
-                            {historyError ? (
-                                <div role="alert">
-                                    <p>{historyError}</p>
-                                    <button className="btn-primary" onClick={fetchHistory}>{t('retry')}</button>
-                                </div>
-                            ) : isLoadingHistory ? (
-                                <div className="loader-centered">Loading History...</div>
-                            ) : calcHistory.length === 0 ? (
+                            {calcHistory.length === 0 ? (
                                 <div className="empty-state-card">
                                     <div className="empty-icon">📜</div>
                                     <h3>{t('no_history_yet')}</h3>
@@ -2345,9 +2191,9 @@ function UserDashboard() {
                                         {t('hawl_confirmation')}
                                     </label>}
                                 </div>
-                                {calculationError && <div role="alert"><p>{calculationError}</p>{pendingCalculation.current && <button onClick={callDjangoAPI}>{t('retry_same_calculation')}</button>}</div>}
+                                {calculationError && <div role="alert"><p>{calculationError}</p>{pendingCalculation.current && <button onClick={saveCalculation}>{t('retry_same_calculation')}</button>}</div>}
                                 <div className="calc-action-refined">
-                                    <button className="btn-calculate-submit" onClick={handleCalculateSubmit} disabled={saveStatus === 'saving'}>
+                                    <button className="btn-calculate-submit" onClick={handleCalculateSubmit}>
                                         {t('calc_submit')}
                                     </button>
                                 </div>
@@ -2507,12 +2353,10 @@ function UserDashboard() {
                                     </div>
 
                                     <div role={saveStatus === 'error' ? 'alert' : 'status'} aria-live="polite">
-                                        {saveStatus === 'saving' && t('calculation_saving')}
                                         {saveStatus === 'saved' && t('calculation_saved')}
-                                        {saveStatus === 'local' && t('device_test_cloud_unavailable')}
                                         {saveStatus === 'error' && <>
                                             <p>{t('calculation_save_failed')}</p>
-                                            <button className="btn-primary" onClick={callDjangoAPI}>{t('retry')}</button>
+                                            <button className="btn-primary" onClick={saveCalculation}>{t('retry')}</button>
                                         </>}
                                     </div>
                                     <div className="modal-footer-refined">
